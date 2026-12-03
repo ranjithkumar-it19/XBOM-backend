@@ -4,6 +4,7 @@ from typing import List, Dict, Any, Optional
 from pydantic import BaseModel
 from app.database.session import get_db
 from app.models.entities import Asset
+from app.api.v1.shared_routes import require_permission
 
 router = APIRouter(prefix="/assets", tags=["Asset Registry"])
 
@@ -55,7 +56,11 @@ def list_assets(
     ]
 
 @router.post("", response_model=Dict[str, Any])
-def create_asset(data: AssetCreate, db: Session = Depends(get_db)):
+def create_asset(
+    data: AssetCreate,
+    db: Session = Depends(get_db),
+    actor=Depends(require_permission("asset_modify")),
+):
     existing = db.query(Asset).filter(Asset.id == data.id).first()
     if existing:
         raise HTTPException(status_code=400, detail="Asset ID already exists.")

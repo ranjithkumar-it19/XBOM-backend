@@ -9,8 +9,33 @@ from app.models.entities import (
 from app.scanners.native_package_scanner import NativePackageScanner
 from app.scanners.tls_endpoint_scanner import TLSEndpointScanner
 from app.scanners.crypto_source_scanner import CryptoSourceScanner
+from app.scanners.repository_source import prepare_repository_target
 from app.modules.scoring.cbom_scoring import calculate_cbom_priority, calculate_hndl_exposure
 from app.modules.correlation.engine import CorrelationEngine
+
+
+TLS_TARGET_TYPES = {"TLS Endpoint", "Web Server", "API Service"}
+SOURCE_TARGET_TYPES = {
+    "Directory", "Repository", "Archive", "Container", "Filesystem",
+    "Source-code repository", "Source Repository",
+}
+
+
+def is_tls_target(target_type: str, locator: str) -> bool:
+    if target_type in TLS_TARGET_TYPES:
+        return True
+    if target_type in SOURCE_TARGET_TYPES:
+        return False
+
+    return (
+        locator.startswith(("http://", "https://"))
+        or (
+            ":" in locator
+            and "/" not in locator
+            and "\\" not in locator
+        )
+    )
+
 
 async def execute_scan_job(scan_id: str, db: Session):
     job = db.query(ScanJob).filter(ScanJob.id == scan_id).first()
@@ -32,37 +57,34 @@ async def execute_scan_job(scan_id: str, db: Session):
 
     try:
         # Determine scan execution based on target_type and scan_mode
-        is_tls = (
-            job.target_type in ["TLS Endpoint", "Web Server", "API Service"]
-            or job.target_locator.startswith(("http://", "https://"))
-            or (
-                job.target_type not in ["Directory", "Repository", "Archive", "Container", "Filesystem"]
-                and ":" in job.target_locator
-                and "/" not in job.target_locator
-                and "\\" not in job.target_locator
-            )
-        )
+        is_tls = is_tls_target(job.target_type, job.target_locator)
 
-        # 1. Run SBOM Discovery
-        if job.scan_mode in ["sbom", "xbom"] and not is_tls:
-            sbom_res = await pkg_scanner.scan(job.target_type, job.target_locator, job.scan_config or {})
-            log_lines.append(sbom_res.log)
-            if not sbom_res.success:
-                log_lines.extend(sbom_res.errors)
-            components_found = sbom_res.components
+        with prepare_repository_target(job.target_type, job.target_locator) as scan_locator:
+            if scan_locator != job.target_locator:
+                log_lines.append("Fetched public GitHub repository source for analysis.")
 
-        # 2. Run CBOM Discovery
-        if job.scan_mode in ["cbom", "xbom"]:
-            if is_tls:
-                tls_res = await tls_scanner.scan(job.target_type, job.target_locator, job.scan_config or {})
-                log_lines.append(tls_res.log)
-                if not tls_res.success:
-                    log_lines.extend(tls_res.errors)
-                crypto_found.extend(tls_res.crypto_assets)
-            else:
-                src_crypto_res = await crypto_scanner.scan(job.target_type, job.target_locator, job.scan_config or {})
-                log_lines.append(src_crypto_res.log)
-                crypto_found.extend(src_crypto_res.crypto_assets)
+            # 1. Run SBOM Discovery
+            if job.scan_mode in ["sbom", "xbom"] and not is_tls:
+                sbom_res = await pkg_scanner.scan(job.target_type, str(scan_locator), job.scan_config or {})
+                log_lines.append(sbom_res.log)
+                if not sbom_res.success:
+                    log_lines.extend(sbom_res.errors)
+                components_found = sbom_res.components
+
+            # 2. Run CBOM Discovery
+            if job.scan_mode in ["cbom", "xbom"]:
+                if is_tls:
+                    tls_res = await tls_scanner.scan(job.target_type, job.target_locator, job.scan_config or {})
+                    log_lines.append(tls_res.log)
+                    if not tls_res.success:
+                        log_lines.extend(tls_res.errors)
+                    crypto_found.extend(tls_res.crypto_assets)
+                else:
+                    src_crypto_res = await crypto_scanner.scan(job.target_type, str(scan_locator), job.scan_config or {})
+                    log_lines.append(src_crypto_res.log)
+                    if not src_crypto_res.success:
+                        log_lines.extend(src_crypto_res.errors)
+                    crypto_found.extend(src_crypto_res.crypto_assets)
 
         # 3. Persist Software Components
         asset = db.query(Asset).filter(Asset.id == job.asset_id).first() if job.asset_id else None

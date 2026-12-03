@@ -6,6 +6,8 @@ from app.database.session import get_db
 from app.exporters.cyclonedx_exporter import export_cyclonedx_1_6
 from app.exporters.spdx_exporter import export_spdx_2_3
 from app.exporters.excel_exporter import generate_enterprise_excel_bom
+import hashlib
+import json
 
 router = APIRouter(prefix="/exports", tags=["Export Engine"])
 
@@ -41,4 +43,18 @@ def get_excel_export(
         content=excel_stream.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename=xbom-enterprise-bom-{project_id}.xlsx"}
+    )
+
+@router.get("/json")
+def get_custom_json_export(project_id: Optional[str] = Query("PRJ-001"), db: Session = Depends(get_db)):
+    cdx_doc = export_cyclonedx_1_6(project_id, db)
+    raw = json.dumps(cdx_doc, sort_keys=True).encode("utf-8")
+    return JSONResponse(
+        content={
+            "format": "X-BOM custom JSON",
+            "document_hash_sha256": hashlib.sha256(raw).hexdigest(),
+            "document": cdx_doc,
+            "standards_validation": "Not claimed",
+        },
+        headers={"Content-Disposition": f"attachment; filename=xbom-custom-{project_id}.json"},
     )

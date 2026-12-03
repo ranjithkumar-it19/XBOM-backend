@@ -110,6 +110,18 @@ def list_certificates(project_id: Optional[str] = Query("PRJ-001"), db: Session 
             "associated_endpoint": c.associated_endpoint,
             "owner": c.owner,
             "renewal_status": c.renewal_status
+            ,"cbom_id": c.cbom_id
+            ,"asset_id": c.asset_id
+            ,"certificate_type": c.certificate_type
+            ,"common_name": c.common_name
+            ,"chain_validation_status": c.chain_validation_status
+            ,"revocation_status": c.revocation_status
+            ,"hostname_validation_status": c.hostname_validation_status
+            ,"trust_status": c.trust_status
+            ,"renewal_owner": c.renewal_owner
+            ,"last_verified": c.last_verified.isoformat() if c.last_verified else None
+            ,"evidence_id": c.evidence_id
+            ,"quantum_vulnerable": c.quantum_vulnerable
         }
         for c in certs
     ]
@@ -157,6 +169,20 @@ def list_keys(project_id: Optional[str] = Query("PRJ-001"), db: Session = Depend
             "kms_reference": k.kms_reference,
             "rotation_status": k.rotation_status,
             "owner": k.owner
+            ,"key_id": k.key_id
+            ,"cbom_id": k.cbom_id
+            ,"asset_id": k.asset_id
+            ,"external_kms_hsm_id": k.external_kms_hsm_id
+            ,"key_length_or_parameters": k.key_length_or_parameters
+            ,"key_origin": k.key_origin
+            ,"cloud_provider": k.cloud_provider
+            ,"key_version": k.key_version
+            ,"last_rotation_date": k.last_rotation_date.isoformat() if k.last_rotation_date else None
+            ,"next_rotation_date": k.next_rotation_date.isoformat() if k.next_rotation_date else None
+            ,"rotation_policy": k.rotation_policy
+            ,"exportability_status": k.exportability_status
+            ,"quantum_vulnerable_status": k.quantum_vulnerable_status
+            ,"evidence_id": k.evidence_id
         }
         for k in keys
     ]

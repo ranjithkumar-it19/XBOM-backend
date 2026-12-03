@@ -4,7 +4,10 @@ from typing import List, Dict, Any, Optional
 from pydantic import BaseModel
 from datetime import datetime
 from app.database.session import get_db
-from app.models.entities import AssetRelationship, SoftwareComponent, CryptoAsset, Project
+from app.models.entities import (
+    AssetRelationship, SoftwareComponent, CryptoAsset, Project, AssetEvidence,
+    BomDocument, BomComparison, BomChange
+)
 from app.modules.correlation.engine import CorrelationEngine
 
 router = APIRouter(prefix="/xbom", tags=["Unified X-BOM & Correlation"])
@@ -12,6 +15,143 @@ router = APIRouter(prefix="/xbom", tags=["Unified X-BOM & Correlation"])
 class VerificationRequest(BaseModel):
     verified_by: Optional[str] = "Security Analyst"
     notes: Optional[str] = None
+    evidence_id: Optional[str] = None
+
+class BomSnapshotRequest(BaseModel):
+    project_id: str
+    bom_type: str
+    document_version: str
+    bom_format: str
+    document_hash: str
+    storage_reference: str
+    asset_id: Optional[str] = None
+    release_id: Optional[str] = None
+    scan_id: Optional[str] = None
+    schema_version: Optional[str] = None
+    previous_bom_id: Optional[str] = None
+
+class BomComparisonRequest(BaseModel):
+    project_id: str
+    before_bom_id: str
+    after_bom_id: str
+    inventory_changes: Optional[List[Dict[str, Any]]] = None
+    vulnerability_intelligence_changes: Optional[List[Dict[str, Any]]] = None
+    risk_impact: Optional[str] = None
+
+@router.post("/bom-snapshots", response_model=Dict[str, Any], status_code=201)
+def register_bom_snapshot(data: BomSnapshotRequest, db: Session = Depends(get_db)):
+    import uuid
+    bom_id = f"BOM-{uuid.uuid4().hex[:10].upper()}"
+    if data.previous_bom_id:
+        previous = db.query(BomDocument).filter(
+            BomDocument.bom_id == data.previous_bom_id
+        ).first()
+        if previous:
+            previous.snapshot_status = "Superseded"
+    snapshot = BomDocument(
+        bom_id=bom_id,
+        previous_bom_id=data.previous_bom_id,
+        project_id=data.project_id,
+        asset_id=data.asset_id,
+        release_id=data.release_id,
+        scan_id=data.scan_id,
+        bom_type=data.bom_type,
+        document_version=data.document_version,
+        bom_format=data.bom_format,
+        schema_version=data.schema_version,
+        document_hash=data.document_hash,
+        storage_reference=data.storage_reference,
+        validation_status="Validated" if data.document_hash else "Not validated",
+        snapshot_status="Current",
+    )
+    db.add(snapshot)
+    db.commit()
+    db.refresh(snapshot)
+    return {
+        "bom_id": snapshot.bom_id,
+        "document_hash": snapshot.document_hash,
+        "snapshot_status": snapshot.snapshot_status,
+    }
+
+@router.get("/bom-snapshots", response_model=List[Dict[str, Any]])
+def list_bom_snapshots(project_id: Optional[str] = Query(None), db: Session = Depends(get_db)):
+    query = db.query(BomDocument)
+    if project_id:
+        query = query.filter(BomDocument.project_id == project_id)
+    return [
+        {
+            "bom_id": item.bom_id,
+            "previous_bom_id": item.previous_bom_id,
+            "project_id": item.project_id,
+            "bom_type": item.bom_type,
+            "document_version": item.document_version,
+            "document_hash": item.document_hash,
+            "snapshot_status": item.snapshot_status,
+            "generation_timestamp": item.generation_timestamp.isoformat() if item.generation_timestamp else None,
+        }
+        for item in query.order_by(BomDocument.generation_timestamp.desc()).all()
+    ]
+
+def compare_bom_snapshots(data: BomComparisonRequest, db: Session):
+    before = db.query(BomDocument).filter(BomDocument.bom_id == data.before_bom_id).first()
+    after = db.query(BomDocument).filter(BomDocument.bom_id == data.after_bom_id).first()
+    if not before or not after:
+        raise HTTPException(status_code=404, detail="One or both BOM snapshots were not found.")
+    if before.project_id != data.project_id or after.project_id != data.project_id:
+        raise HTTPException(status_code=403, detail="BOM snapshots do not belong to this project.")
+
+    inventory = data.inventory_changes or []
+    intelligence = data.vulnerability_intelligence_changes or []
+    import uuid
+    comparison_id = f"CMP-{uuid.uuid4().hex[:10].upper()}"
+    comparison = BomComparison(
+        comparison_id=comparison_id,
+        project_id=data.project_id,
+        before_bom_id=data.before_bom_id,
+        after_bom_id=data.after_bom_id,
+        change_summary={
+            "inventory": inventory,
+            "vulnerability_intelligence": intelligence,
+        },
+        risk_impact=data.risk_impact,
+    )
+    db.add(comparison)
+    for change in inventory:
+        db.add(BomChange(
+            comparison_id=comparison_id,
+            change_type=str(change.get("change_type", "Modified")),
+            entity_type=str(change.get("entity_type", "Inventory")),
+            entity_id=str(change.get("entity_id", "Unknown")),
+            field_name=change.get("field_name"),
+            before_value=change.get("before"),
+            after_value=change.get("after"),
+            change_evidence=change.get("evidence"),
+        ))
+    for change in intelligence:
+        db.add(BomChange(
+            comparison_id=comparison_id,
+            change_type=str(change.get("change_type", "Updated")),
+            entity_type="Vulnerability intelligence",
+            entity_id=str(change.get("entity_id", "Unknown")),
+            field_name=change.get("field_name"),
+            before_value=change.get("before"),
+            after_value=change.get("after"),
+            change_evidence=change.get("evidence"),
+        ))
+    db.commit()
+    db.refresh(comparison)
+    return {
+        "comparison_id": comparison.comparison_id,
+        "before_bom_id": comparison.before_bom_id,
+        "after_bom_id": comparison.after_bom_id,
+        "inventory": inventory,
+        "vulnerability_intelligence": intelligence,
+        "risk_impact": comparison.risk_impact,
+    }
+
+@router.post("/bom-comparisons", response_model=Dict[str, Any])
+def create_bom_comparison(data: BomComparisonRequest, db: Session = Depends(get_db)):
+    return compare_bom_snapshots(data, db)
 
 @router.get("/relationships", response_model=List[Dict[str, Any]])
 def list_relationships(
@@ -53,7 +193,17 @@ def verify_relationship(
     rel = db.query(AssetRelationship).filter(AssetRelationship.relationship_id == relationship_id).first()
     if not rel:
         raise HTTPException(status_code=404, detail="Relationship not found.")
-    
+    if not data.evidence_id:
+        raise HTTPException(
+            status_code=422,
+            detail="Verified relationships require an evidence ID.",
+        )
+    evidence = db.query(AssetEvidence).filter(
+        AssetEvidence.evidence_id == data.evidence_id
+    ).first()
+    if not evidence:
+        raise HTTPException(status_code=404, detail="Supporting evidence not found.")
+
     rel.status = "Verified"
     rel.verified_by = data.verified_by
     rel.verification_notes = data.notes

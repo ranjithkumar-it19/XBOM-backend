@@ -74,3 +74,9 @@ def test_cbom_hndl_exposure():
     assert calculate_hndl_exposure("Yes", "Authentication", 7.0, 5.0) == "No"
     # AES (Quantum safe), Encryption, 10 years -> HNDL = No
     assert calculate_hndl_exposure("No", "Encryption", 10.0, 5.0) == "No"
+
+def test_crypto_library_presence_is_not_verified_relationship():
+    from app.modules.correlation.engine import relationship_status_from_evidence
+
+    assert relationship_status_from_evidence(has_direct_evidence=False) == "Candidate"
+    assert relationship_status_from_evidence(has_direct_evidence=True) == "Verified"

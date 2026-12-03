@@ -180,6 +180,53 @@ def list_audit_logs(db: Session = Depends(get_db)):
 
 auth_router = APIRouter(prefix="/auth", tags=["Authentication"])
 
+ROLE_PERMISSIONS = {
+    "administrator": {
+        "project_modify", "asset_modify", "scan_execute", "risk_policy_modify",
+        "remediation_approve", "import_export", "audit_view", "user_modify",
+    },
+    "security_analyst": {
+        "project_modify", "asset_modify", "scan_execute", "remediation_approve",
+        "import_export", "audit_view",
+    },
+    "developer": {"asset_modify", "scan_execute", "import_export"},
+    "crypto_analyst": {
+        "asset_modify", "scan_execute", "risk_policy_modify",
+        "remediation_approve", "import_export", "audit_view",
+    },
+    "auditor": {"audit_view", "import_export"},
+    "read_only_viewer": set(),
+    # Backward-compatible existing seeded/demo roles
+    "admin": {
+        "project_modify", "asset_modify", "scan_execute", "risk_policy_modify",
+        "remediation_approve", "import_export", "audit_view", "user_modify",
+    },
+    "analyst": {
+        "project_modify", "asset_modify", "scan_execute",
+        "remediation_approve", "import_export", "audit_view",
+    },
+    "secops": {
+        "project_modify", "asset_modify", "scan_execute",
+        "remediation_approve", "import_export", "audit_view",
+    },
+}
+
+def require_permission(permission: str):
+    def dependency(
+        authorization: Optional[str] = Header(None),
+        db: Session = Depends(get_db),
+    ):
+        if not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        payload = _decode_token(authorization.split(" ", 1)[1])
+        if not payload:
+            raise HTTPException(status_code=401, detail="Invalid or expired token.")
+        role = str(payload.get("role", "")).lower().replace(" ", "_")
+        if permission not in ROLE_PERMISSIONS.get(role, set()):
+            raise HTTPException(status_code=403, detail="Permission denied.")
+        return payload
+    return dependency
+
 def _hash_password(password: str) -> str:
     salt = "xbom_salt_2026"
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100_000).hex()

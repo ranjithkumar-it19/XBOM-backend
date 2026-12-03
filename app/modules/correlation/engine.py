@@ -3,6 +3,10 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 from app.models.entities import SoftwareComponent, CryptoAsset, AssetRelationship
 
+def relationship_status_from_evidence(has_direct_evidence: bool) -> str:
+    """Return Verified only for direct, independently traceable evidence."""
+    return "Verified" if has_direct_evidence else "Candidate"
+
 KNOWN_CRYPTO_LIBRARIES = {
     "openssl": {
         "provides": ["RSA", "ECDSA", "AES", "AES-256-GCM", "SHA-256", "TLS 1.2", "TLS 1.3"],
@@ -90,8 +94,14 @@ class CorrelationEngine:
                     AssetRelationship.relationship_id == rel_id
                 ).first()
 
-                is_verified = (comp_name_lower in (crypto.library_version or "").lower()) or (lib_meta["confidence"] == "High")
-                status = "Verified" if is_verified else "Candidate"
+                direct_evidence = bool(
+                    crypto.location_evidence
+                    and (
+                        comp_name_lower in (crypto.location_evidence or "").lower()
+                        or comp_name_lower in (crypto.library_version or "").lower()
+                    )
+                )
+                status = relationship_status_from_evidence(direct_evidence)
 
                 if not existing:
                     new_rel = AssetRelationship(

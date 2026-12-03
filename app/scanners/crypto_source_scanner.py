@@ -35,14 +35,22 @@ class CryptoSourceScanner(BaseScanner):
             return ScanResult(success=False, errors=[f"Locator not found: {locator}"])
 
         valid_exts = {".py", ".js", ".ts", ".go", ".java", ".rs", ".c", ".cpp", ".h", ".cs", ".php", ".rb", ".json", ".yaml", ".yml"}
+        excluded_manifests = {"package.json", "package-lock.json"}
         target_files = []
         if os.path.isfile(locator):
-            target_files.append(locator)
+            if os.path.basename(locator).lower() not in excluded_manifests:
+                target_files.append(locator)
         else:
             for root, _, files in os.walk(locator):
                 for f in files:
                     ext = os.path.splitext(f)[1].lower()
-                    if ext in valid_exts and "node_modules" not in root and ".git" not in root and "venv" not in root:
+                    if (
+                        ext in valid_exts
+                        and f.lower() not in excluded_manifests
+                        and "node_modules" not in root
+                        and ".git" not in root
+                        and "venv" not in root
+                    ):
                         target_files.append(os.path.join(root, f))
 
         seen_algo_files = set()

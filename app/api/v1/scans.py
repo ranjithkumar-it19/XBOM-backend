@@ -7,6 +7,8 @@ from datetime import datetime
 from app.database.session import get_db, SessionLocal
 from app.models.entities import ScanJob
 from app.scanners.runner import execute_scan_job
+from app.api.v1.shared_routes import require_permission
+import shutil
 
 router = APIRouter(prefix="/scans", tags=["Scan Orchestrator"])
 
@@ -65,8 +67,25 @@ def list_scans(
 def launch_scan(
     data: ScanLaunchRequest,
     background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    actor=Depends(require_permission("scan_execute")),
 ):
+    scanner_binaries = {
+        "syft": shutil.which("syft"),
+        "trivy": shutil.which("trivy"),
+        "grype": shutil.which("grype"),
+        "osv-scanner": shutil.which("osv-scanner"),
+    }
+    requested_tool = (data.tool or "").lower()
+    unavailable = [
+        name for name, path in scanner_binaries.items()
+        if name in requested_tool and not path
+    ]
+    if unavailable:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unavailable scanner capability: {', '.join(unavailable)}",
+        )
     scan_id = f"SCAN-{uuid.uuid4().hex[:6].upper()}"
     job = ScanJob(
         id=scan_id,
@@ -107,3 +126,20 @@ def get_scan_status(scan_id: str, db: Session = Depends(get_db)):
         "log_output": job.log_output,
         "error_message": job.error_message
     }
+
+@router.post("/{scan_id}/cancel", response_model=Dict[str, Any])
+def cancel_scan(
+    scan_id: str,
+    db: Session = Depends(get_db),
+    actor=Depends(require_permission("scan_execute")),
+):
+    job = db.query(ScanJob).filter(ScanJob.id == scan_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Scan job not found.")
+    if job.status in ("completed", "failed", "cancelled", "timed_out"):
+        return {"id": job.id, "status": job.status}
+    job.status = "cancelled"
+    job.completed_at = datetime.utcnow()
+    job.error_message = "Cancelled by authorized operator."
+    db.commit()
+    return {"id": job.id, "status": job.status}
